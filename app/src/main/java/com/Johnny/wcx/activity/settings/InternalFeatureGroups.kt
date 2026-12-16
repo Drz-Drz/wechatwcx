@@ -17,8 +17,14 @@ internal object InternalFeatureGroups {
     /** 父入口名（与功能页里的入口卡片文案一致），用于注释与诊断展示。 */
     const val AI_ASSISTANT = "AI 助手"
 
+    /** 修改聊天记录入口下收编的子功能（在其设置页内提供开关）。 */
+    const val EDIT_MESSAGE = "修改聊天记录"
+
     /** 父入口 -> 归属它的子功能 @Feature name 列表。 */
     private val groups: Map<String, List<String>> = mapOf(
+        EDIT_MESSAGE to listOf(
+            "修改文本消息显示",
+        ),
         AI_ASSISTANT to listOf(
             "AI 助手入口",
             "AI 自动回复",

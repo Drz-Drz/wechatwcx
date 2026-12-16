@@ -5351,6 +5351,21 @@ internal fun EditMessageMiuixPage(
                     )
                 }
             }
+            item {
+                SettingsCard {
+                    var textDisplayEnabled by remember {
+                        mutableStateOf(com.Johnny.wcx.features.items.chat.ModifyTextMessageDisplay.isEnabled)
+                    }
+                    SwitchRow(
+                        textDisplayEnabled,
+                        "修改文本消息显示",
+                        "长按菜单「修改内容」修改本地消息内容，改前备份可还原"
+                    ) { enabled ->
+                        textDisplayEnabled = enabled
+                        com.Johnny.wcx.features.items.chat.ModifyTextMessageDisplay.applyToggle(enabled)
+                    }
+                }
+            }
         }
     }
 }
