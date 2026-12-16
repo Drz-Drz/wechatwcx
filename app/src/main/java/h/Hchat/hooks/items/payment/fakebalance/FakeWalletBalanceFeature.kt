@@ -469,7 +469,8 @@ private class FakeWalletBalanceHooker(
         if (normalized.isEmpty()) return null
         if (BUSINESS_ACCOUNT_LABELS.any { it in normalized }) return AmountTarget.BUSINESS
         if ("零钱通" in normalized || "理财通" in normalized) return AmountTarget.LQT
-        if ("零钱" in normalized || "钱包余额" in normalized) return AmountTarget.BALANCE
+        // 「钱包」（服务页钱包入口）归零钱侧，避免被附近「理财通」图标误判成零钱通
+        if ("零钱" in normalized || "钱包" in normalized) return AmountTarget.BALANCE
         return null
     }
 

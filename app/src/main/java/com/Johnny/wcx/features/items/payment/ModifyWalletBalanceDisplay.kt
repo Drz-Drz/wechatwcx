@@ -216,20 +216,24 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
 
     private fun isLqtTarget(thisObj: Any?, methodHint: Boolean?): Boolean {
         val view = resolveView(thisObj)
+        val act = view?.let { activityOf(it) }
+        // (1) Activity 类名（参考 WalletBalanceHook.kt 首位判据）：
+        //     Lqt/MoneyFund 详情页直接判定，不再被页面零散「钱包」字样干扰。
+        if (act != null) {
+            val actName = act.javaClass.name
+            if (actName.contains("Lqt", ignoreCase = true) ||
+                actName.contains("MoneyFund", ignoreCase = true)
+            ) {
+                return true
+            }
+        }
         if (view != null) {
-            // (1) 控件附近视图树（最近一层命中即止，钱包页两行同屏也能各归各）
+            // (2) 控件附近视图树（最近一层命中即止，钱包页两行同屏也能各归各）
             viewTreeTarget(view)?.let { return it }
-            // (2) 全窗口最近行标签（列表兜底）
+            // (3) 全窗口最近行标签（列表兜底）
             nearestLabelTarget(view)?.let { return it }
-            // (3) Activity 类名 / Fragment reportUrl（详情页兜底）
-            val act = activityOf(view)
+            // (4) Fragment reportUrl（详情页兜底）
             if (act != null) {
-                val actName = act.javaClass.name
-                if (actName.contains("Lqt", ignoreCase = true) ||
-                    actName.contains("MoneyFund", ignoreCase = true)
-                ) {
-                    return true
-                }
                 val reportUrl = fragmentReportUrl(act)
                 if (reportUrl != null) {
                     if (reportUrl.contains("LQTDetail", ignoreCase = true) ||
@@ -243,19 +247,21 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
                 }
             }
         }
-        // (4) 方法名提示；(5) 默认零钱
+        // (5) 方法名提示；(6) 默认零钱
         return methodHint ?: false
     }
 
     private enum class Marker { LQT, BALANCE, BOTH, NONE }
 
-    /** 单段文字归类：「零钱通」优先于「零钱」（"零钱"是"零钱通"子串）。 */
+    /** 单段文字归类：「零钱通」优先于「零钱」（"零钱"是"零钱通"子串）。
+     *  「钱包」（服务页钱包入口 / 钱包余额）归零钱侧——否则服务页金额会被
+     *  附近「理财通」图标误判成零钱通配置。 */
     private fun classifyMarker(text: String?): Marker {
         val t = text.orEmpty().replace("\\s+".toRegex(), "")
         if (t.isEmpty()) return Marker.NONE
         val lqt = t.contains("零钱通") || t.contains("理财通") || t.contains("账户余额")
         val bal = t.replace("零钱通", "").replace("理财通", "").contains("零钱") ||
-            t.contains("钱包余额")
+            t.contains("钱包")
         return when {
             lqt && bal -> Marker.BOTH
             lqt -> Marker.LQT
