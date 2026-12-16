@@ -5319,7 +5319,6 @@ internal fun EditMessageMiuixPage(
     provider: FeatureSettingsProvider,
     onBack: () -> Unit
 ) {
-    val sp = remember { HchatStorage.preferences(context, EditMessageSettings.PREFS_NAME) }
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
 
@@ -5342,19 +5341,22 @@ internal fun EditMessageMiuixPage(
             item { SmallTitle(text = "聊天记录") }
             item {
                 SettingsCard {
+                    var menuEnabled by remember {
+                        mutableStateOf(com.Johnny.wcx.features.items.chat.ModifyTextMessageDisplay.isEnabled)
+                    }
                     SwitchRow(
-                        sp,
-                        EditMessageSettings.KEY_ENABLE,
-                        "修改聊天记录",
-                        "长按文字、引用或转账消息后可修改本地记录",
-                        EditMessageSettings.DEFAULT_ENABLE
-                    )
+                        menuEnabled,
+                        "修改文本消息显示",
+                        "长按菜单「修改内容」修改本地消息（文本/引用/转账金额，改前备份可还原）"
+                    ) { enabled ->
+                        menuEnabled = enabled
+                        com.Johnny.wcx.features.items.chat.ModifyTextMessageDisplay.applyToggle(enabled)
+                    }
                 }
             }
         }
     }
 }
-
 @Composable
 internal fun QuickContactEditMiuixPage(
     context: Context,
