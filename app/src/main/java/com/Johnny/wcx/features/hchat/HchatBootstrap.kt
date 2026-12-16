@@ -11,6 +11,7 @@ import h.Hchat.hooks.core.DexInstallScheduler
 import h.Hchat.hooks.core.Feature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.api.core.WechatApiFeature
+import h.Hchat.hooks.items.editmsg.EditMessageFeature
 import h.Hchat.hooks.items.groupleave.GroupLeaveMonitorFeature
 import h.Hchat.hooks.items.payment.core.AutoRedPacketFeature
 import h.Hchat.hooks.items.grouprename.GroupRenameMonitorFeature
@@ -114,6 +115,11 @@ object HchatBootstrap {
                             //（多模板/按群绑定/关键词/避让时段/通知/祝福/自动回复），
                             // 引擎开关由模板页「自动抢红包」控制（hb_auto_enable，默认关）。
                             AutoRedPacketFeature(),
+                            // 修改聊天记录：长按文本/引用/转账消息改本地消息库（转账金额
+                            // 弹窗「修改转账金额」，带原内容备份与还原）。设置页即
+                            // EditMessageMiuixPage；WCX 侧入口见 features/items/chat/
+                            // ModifyChatRecordEntry。开关默认关（edit_message_enable）。
+                            EditMessageFeature(),
                         )
                         val initialized = ArrayList<Feature>(features.size)
                         for (feature in features) {
