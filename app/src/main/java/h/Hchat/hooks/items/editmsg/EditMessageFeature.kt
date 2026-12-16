@@ -127,7 +127,8 @@ object EditMessageRepository {
         msgId: Long,
         newReplyText: String,
         newQuotedText: String,
-        nativeMessage: Any? = null
+        nativeMessage: Any? = null,
+        anchorView: View? = null
     ): EditMessageUpdate {
         val message = WeChatApis.message()?.store()?.getMessageById(msgId) ?: return EditMessageUpdate(false)
         if (!isEditableMessage(message)) return EditMessageUpdate(false)
@@ -140,6 +141,7 @@ object EditMessageRepository {
         }
         val newContent = withOriginalPrefix(message, newBody)
         val write = updateMessageContent(message, newContent, nativeMessage)
+        val refreshed = if (write.success) patchContentAndRefresh(nativeMessage, newContent, anchorView) else false
         if (write.success && message.isQuote() && newQuotedText.isNotBlank()) {
             cascadeUpdateOriginalQuote(context, message, newQuotedText)
         }
@@ -148,7 +150,7 @@ object EditMessageRepository {
         }
         return EditMessageUpdate(
             success = write.success,
-            requiresReload = write.success && !write.notified,
+            requiresReload = write.success && !write.notified && !refreshed,
             msgId = message.msgId,
             isTransfer = message.isTransfer(),
             oldContent = oldContent,
@@ -162,18 +164,19 @@ object EditMessageRepository {
         return restoreWithResult(context, msgId).success
     }
 
-    fun restoreWithResult(context: Context, msgId: Long, nativeMessage: Any? = null): EditMessageUpdate {
+    fun restoreWithResult(context: Context, msgId: Long, nativeMessage: Any? = null, anchorView: View? = null): EditMessageUpdate {
         val original = backupPrefs(context).getString(backupKey(msgId), "")?.takeIf { it.isNotEmpty() } ?: return EditMessageUpdate(false)
         val message = WeChatApis.message()?.store()?.getMessageById(msgId) ?: return EditMessageUpdate(false)
         val oldContent = message.content
         val write = updateMessageContent(message, original, nativeMessage)
+        val refreshed = if (write.success) patchContentAndRefresh(nativeMessage, original, anchorView) else false
         if (write.success) {
             syncConversationPreview(message, original)
             backupPrefs(context).edit().remove(backupKey(msgId)).apply()
         }
         return EditMessageUpdate(
             success = write.success,
-            requiresReload = write.success && !write.notified,
+            requiresReload = write.success && !write.notified && !refreshed,
             msgId = message.msgId,
             isTransfer = message.isTransfer(),
             oldContent = oldContent,
@@ -181,6 +184,44 @@ object EditMessageRepository {
             oldDisplayText = displayTextForContent(message, oldContent),
             newDisplayText = displayTextForContent(message, original)
         )
+    }
+
+    /**
+     * 原生 storage 通知路径（updateNativeMessageContent）解析不到的版本上，旧逻辑只能
+     * 退出重进聊天才看到新内容。这里把列表绑定用的内存消息对象的 field_content 补写为
+     * 新值，并触发聊天列表重绑——缓存与数据库一致，重绑时跨度/下标缓存全部重建，
+     * 立即可见且不会出现旧显示层改法的长按越界闪退。
+     */
+    private fun patchContentAndRefresh(nativeMessage: Any?, content: String, anchorView: View?): Boolean {
+        if (nativeMessage != null) {
+            runCatching {
+                val field = KavaReflector.findFieldRecursive(nativeMessage.javaClass, "field_content")
+                    ?: KavaReflector.findFieldRecursive(nativeMessage.javaClass, "content")
+                if (field != null && field.type == String::class.java) {
+                    KavaReflector.writeField(field, nativeMessage, content)
+                }
+            }
+        }
+        return refreshChatList(anchorView)
+    }
+
+    /** 从气泡 View 向上找聊天列表并重绑；找不到返回 false（调用方保留「退出重进」提示）。 */
+    private fun refreshChatList(anchor: View?): Boolean {
+        var current = anchor?.parent ?: return false
+        while (current != null) {
+            when (current) {
+                is android.widget.AbsListView -> {
+                    runCatching { current.invalidateViews() }
+                    return true
+                }
+                is androidx.recyclerview.widget.RecyclerView -> {
+                    runCatching { current.adapter?.notifyDataSetChanged() }
+                    return true
+                }
+            }
+            current = current.parent
+        }
+        return false
     }
 
     private fun isEditableMessage(message: WeChatMessage): Boolean {
@@ -532,7 +573,7 @@ private class EditMessageHooker(
     private val logger: (String, Throwable?) -> Unit
 ) {
     private val hookedMethods = Collections.newSetFromMap(ConcurrentHashMap<Method, Boolean>())
-    private data class MenuMessageBinding(val msgId: Long, val nativeMessage: Any)
+    private data class MenuMessageBinding(val msgId: Long, val nativeMessage: Any, val view: View)
 
     private val messagesByMenuItem = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuMessageBinding>())
     private val messagesByMenuGroup = ConcurrentHashMap<Int, MenuMessageBinding>()
@@ -609,7 +650,7 @@ private class EditMessageHooker(
             "icons_filled_edit_photo_pencil"
         )
         if (menuItem != null) {
-            val binding = MenuMessageBinding(editable.msgId, message)
+            val binding = MenuMessageBinding(editable.msgId, message, view)
             messagesByMenuItem[menuItem] = binding
             messagesByMenuGroup[menuItem.groupId] = binding
             moveEditMenuItemAfterRepeat(menu, menuItem)
@@ -638,7 +679,8 @@ private class EditMessageHooker(
                     editable.msgId,
                     reply,
                     quoted,
-                    binding.nativeMessage
+                    binding.nativeMessage,
+                    binding.view
                 )
                 toast(
                     activity,
@@ -654,7 +696,8 @@ private class EditMessageHooker(
                 val update = EditMessageRepository.restoreWithResult(
                     context.hostContext(),
                     editable.msgId,
-                    binding.nativeMessage
+                    binding.nativeMessage,
+                    binding.view
                 )
                 toast(
                     activity,
