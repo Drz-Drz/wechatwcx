@@ -373,8 +373,52 @@ private class FakeWalletBalanceHooker(
 
     private fun targetForMoneyView(view: View?): AmountTarget? {
         return targetForLocalViewTree(view)
+            ?: targetForNearestLabel(view)
             ?: targetForContext(view?.context)
             ?: targetForCallStack()
+    }
+
+    /**
+     * 视图树判据失效时的兜底：在整个窗口里找与金额控件纵向最近的行标签归类。
+     * 钱包页（MallIndexUIv2）零钱 / 零钱通 / 经营账户两三个金额行同屏，
+     * 兄弟扫描一次会同时命中多行标签（旧行为硬选 LQT / context 兜底硬选 BALANCE），
+     * 两行被刷成同一个值；按距离取同排最近的标签才能各显各的配置。
+     */
+    private fun targetForNearestLabel(view: View?): AmountTarget? {
+        val source = view ?: return null
+        val root = source.rootView as? ViewGroup ?: return null
+        val loc = IntArray(2)
+        source.getLocationOnScreen(loc)
+        val cx = loc[0] + source.width / 2f
+        val cy = loc[1] + source.height / 2f
+        var best: AmountTarget? = null
+        var bestDist = Float.MAX_VALUE
+        val queue = ArrayDeque<View>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 4000) {
+            val v = queue.removeFirst()
+            visited++
+            if (v !== source && v is TextView) {
+                val target = targetForText(v.text?.toString())
+                    ?: targetForText(v.contentDescription?.toString())
+                if (target != null) {
+                    v.getLocationOnScreen(loc)
+                    val dist = Math.abs(loc[1] + v.height / 2f - cy) * 4f +
+                        Math.abs(loc[0] + v.width / 2f - cx)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        best = target
+                    }
+                }
+            }
+            if (v is ViewGroup) {
+                for (index in 0 until v.childCount) {
+                    queue.add(v.getChildAt(index))
+                }
+            }
+        }
+        return best
     }
 
     private fun targetForLocalViewTree(view: View?): AmountTarget? {
@@ -396,23 +440,13 @@ private class FakeWalletBalanceHooker(
     }
 
     private fun targetForSiblingText(group: ViewGroup, source: View): AmountTarget? {
-        var balance = false
-        var lqt = false
-        var business = false
+        val seen = mutableSetOf<AmountTarget>()
         collectNearbyText(group, source, depth = 0) { text ->
-            when (targetForText(text)) {
-                AmountTarget.BUSINESS -> business = true
-                AmountTarget.LQT -> lqt = true
-                AmountTarget.BALANCE -> balance = true
-                null -> Unit
-            }
+            targetForText(text)?.let { seen += it }
         }
-        return when {
-            business -> AmountTarget.BUSINESS
-            lqt -> AmountTarget.LQT
-            balance -> AmountTarget.BALANCE
-            else -> null
-        }
+        // 一次扫描命中多种行标签 = 扫到了整段/整页（如钱包页两行同段），
+        // 无法确定本控件属于哪一行，交由 targetForNearestLabel 按距离裁定。
+        return seen.singleOrNull()
     }
 
     private fun collectNearbyText(view: View, source: View, depth: Int, block: (String) -> Unit) {

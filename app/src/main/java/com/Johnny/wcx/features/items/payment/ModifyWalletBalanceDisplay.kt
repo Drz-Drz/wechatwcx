@@ -1,5 +1,11 @@
 package com.Johnny.wcx.features.items.payment
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
@@ -31,7 +37,24 @@ import com.Johnny.wcx.utils.reflection.bool
 import java.math.BigDecimal
 import java.math.RoundingMode
 
-@Feature(name = "修改显示余额", categories = ["红包与支付"], description = "伪装钱包余额文字\n零钱与零钱通分开设置：各自支持固定文本或实时增减（发红包后自动变化）")
+/**
+ * 伪装钱包余额文字。
+ *
+ * 零钱与零钱通**分开设置、分别生效**：钱包页两行同屏时零钱行只套零钱配置、
+ * 零钱通行只套零钱通配置，互不串值。
+ *
+ * 目标判定（参考 WalletBalanceHook.kt 的 isLqtTarget，按控件实例而非方法名分流）：
+ * e/g/f/setMoney 是零钱、零钱通两行共用入口，Ti(String) 一条链还会同时调
+ * setFirstMoney + setNewMoney + g —— 按方法名分流必然把两行刷成同一个值。
+ * 这里对每个 setter 统一按「这个金额控件属于哪一行」判定：
+ *   1) 控件附近视图树文字（最近一层命中即止）：「零钱通/理财通/账户余额」→ 零钱通；
+ *      「我的零钱/钱包余额/零钱」→ 零钱；同一层同时出现两类标签视为不可判，上交；
+ *   2) 全窗口按纵向距离找最近行标签（钱包页列表兜底）；
+ *   3) Activity 类名 / Fragment reportUrl（详情页兜底，参考 WalletBalanceHook.kt）；
+ *   4) 方法名经验提示（setNewMoney → 零钱通，setFirstMoney → 零钱）；
+ *   5) 默认零钱。
+ */
+@Feature(name = "修改显示余额", categories = ["红包与支付"], description = "伪装钱包余额文字\n零钱与零钱通分开设置：各自支持固定文本或实时增减（发红包后自动变化），两行同屏各显各的、互不串值")
 object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
 
     /** 零钱 */
@@ -65,7 +88,7 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
     /**
      * 8.0.77 实测：网络结算场景返回后（onGYNetEnd/doScene 回调）会用真实余额再次调用
      * WcPayMoneyLoadingView.e(String, boolean) 刷新显示，导致伪装金额"显示一秒后恢复"。
-     * 该入口按零钱配置覆盖；匹配不到时静默跳过（allowFailure），不影响其它版本。
+     * e 是零钱 / 零钱通共用入口，按控件归属分流；匹配不到时静默跳过（allowFailure）。
      */
     private val methodE by dexMethod(allowFailure = true) {
         matcher {
@@ -77,8 +100,8 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
 
     /**
      * 8.0.77 实测：动画统一入口 WcPayMoneyLoadingView.Ti(String) 一次调用同时设置
-     * setFirstMoney + setNewMoney + g(String, boolean)。为防动画层直接用真实值刷新，
-     * g 亦按零钱配置覆盖；匹配不到时静默跳过。
+     * setFirstMoney + setNewMoney + g(String, boolean)。g 与 e 一样两行共用，
+     * 按控件归属分流（此前固定套零钱配置，是零钱通被刷成零钱值的来源）。
      */
     private val methodG by dexMethod(allowFailure = true) {
         matcher {
@@ -88,12 +111,30 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
         }
     }
 
-    /** 兜底：WcPayMoneyLoadingView.setMoney(String)（8.0.77 亦有调用者），按零钱配置覆盖。 */
+    /** 8.0.77 实测：钱包页/服务页列表入口之一 f(String, boolean, boolean, boolean)。 */
+    private val methodF by dexMethod(allowFailure = true) {
+        matcher {
+            declaredClass = "com.tencent.mm.plugin.wallet_core.ui.view.WcPayMoneyLoadingView"
+            name = "f"
+            paramTypes(BString, bool, bool, bool)
+        }
+    }
+
+    /** 兜底：WcPayMoneyLoadingView.setMoney(String)（8.0.77 亦有调用者），两行共用入口。 */
     private val methodSetMoney by dexMethod(allowFailure = true) {
         matcher {
             declaredClass = "com.tencent.mm.plugin.wallet_core.ui.view.WcPayMoneyLoadingView"
             name = "setMoney"
             paramTypes(BString)
+        }
+    }
+
+    /** Kinda 框架钱包页入口（WalletBalanceHook.kt 主导入点）：setMoney(long 分, boolean)。 */
+    private val methodKindaSetMoney by dexMethod(allowFailure = true) {
+        matcher {
+            declaredClass = "com.tencent.kinda.framework.widget.base.KindaMoneyLoadingView"
+            name = "setMoney"
+            paramTypes(java.lang.Long.TYPE, bool)
         }
     }
 
@@ -116,35 +157,253 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
     private var lqtRealtimeOffsetYuan by prefOption(KEY_LQT_REALTIME_OFFSET, "")
 
     override fun onEnable() {
-        // 零钱余额：setFirstMoney
+        // 字符串入口统一走 rewriteString：每个 setter 都按控件归属取对应配置，
+        // 零钱行只吃零钱配置、零钱通行只吃零钱通配置。
         methodSetFirstMoney.hookBefore {
             val raw = args[0] as? String ?: return@hookBefore
-            args[0] = applyConfig(raw, balance, realtimeEnabled, realtimeOffsetYuan)
+            args[0] = rewriteString(thisObject, HINT_BALANCE, raw)
         }
-        // 零钱通余额：setNewMoney
         methodSetNewMoney.hookBefore {
             val raw = args[0] as? String ?: return@hookBefore
-            args[0] = applyConfig(raw, lqtBalance, lqtRealtimeEnabled, lqtRealtimeOffsetYuan)
+            args[0] = rewriteString(thisObject, HINT_LQT, raw)
         }
-        // 8.0.77 反查：网络结算场景结束（onGYNetEnd/doScene）会用真实余额再次调用
-        // e(String, boolean) 刷新显示，是"显示一秒后恢复"的来源。存在时按零钱配置覆盖；
-        // 匹配不到（其它版本改名）时静默跳过，不影响既有 hook。
-        if (!methodE.isPlaceholder && !methodG.isPlaceholder) {
+        if (!methodE.isPlaceholder) {
             methodE.hookBefore {
                 val raw = args[0] as? String ?: return@hookBefore
-                args[0] = applyConfig(raw, balance, realtimeEnabled, realtimeOffsetYuan)
-            }
-            methodG.hookBefore {
-                val raw = args[0] as? String ?: return@hookBefore
-                args[0] = applyConfig(raw, balance, realtimeEnabled, realtimeOffsetYuan)
+                args[0] = rewriteString(thisObject, null, raw)
             }
         }
-        // 兜底：setMoney(String) 调用者（8.0.77 亦存在），同样按零钱配置覆盖。
+        if (!methodG.isPlaceholder) {
+            methodG.hookBefore {
+                val raw = args[0] as? String ?: return@hookBefore
+                args[0] = rewriteString(thisObject, null, raw)
+            }
+        }
+        if (!methodF.isPlaceholder) {
+            methodF.hookBefore {
+                val raw = args[0] as? String ?: return@hookBefore
+                args[0] = rewriteString(thisObject, null, raw)
+            }
+        }
         if (!methodSetMoney.isPlaceholder) {
             methodSetMoney.hookBefore {
                 val raw = args[0] as? String ?: return@hookBefore
-                args[0] = applyConfig(raw, balance, realtimeEnabled, realtimeOffsetYuan)
+                args[0] = rewriteString(thisObject, null, raw)
             }
+        }
+        // Kinda 钱包页：金额单位是「分」，按控件归属换算后回填。
+        if (!methodKindaSetMoney.isPlaceholder) {
+            methodKindaSetMoney.hookBefore {
+                val rawCents = args[0] as? Long ?: return@hookBefore
+                val lqt = isLqtTarget(thisObject, null)
+                args[0] = applyConfigCents(
+                    rawCents,
+                    if (lqt) lqtBalance else balance,
+                    if (lqt) lqtRealtimeEnabled else realtimeEnabled,
+                    if (lqt) lqtRealtimeOffsetYuan else realtimeOffsetYuan
+                )
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 目标判定：这个金额控件属于零钱还是零钱通（参考 WalletBalanceHook.kt）
+    // ------------------------------------------------------------------
+
+    /** 方法名经验提示：setNewMoney → 零钱通，setFirstMoney → 零钱。 */
+    private const val HINT_LQT = true
+    private const val HINT_BALANCE = false
+
+    private fun isLqtTarget(thisObj: Any?, methodHint: Boolean?): Boolean {
+        val view = resolveView(thisObj)
+        if (view != null) {
+            // (1) 控件附近视图树（最近一层命中即止，钱包页两行同屏也能各归各）
+            viewTreeTarget(view)?.let { return it }
+            // (2) 全窗口最近行标签（列表兜底）
+            nearestLabelTarget(view)?.let { return it }
+            // (3) Activity 类名 / Fragment reportUrl（详情页兜底）
+            val act = activityOf(view)
+            if (act != null) {
+                val actName = act.javaClass.name
+                if (actName.contains("Lqt", ignoreCase = true) ||
+                    actName.contains("MoneyFund", ignoreCase = true)
+                ) {
+                    return true
+                }
+                val reportUrl = fragmentReportUrl(act)
+                if (reportUrl != null) {
+                    if (reportUrl.contains("LQTDetail", ignoreCase = true) ||
+                        reportUrl.contains("Lqt", ignoreCase = true)
+                    ) {
+                        return true
+                    }
+                    if (reportUrl.contains("BalanceEntry", ignoreCase = true)) {
+                        return false
+                    }
+                }
+            }
+        }
+        // (4) 方法名提示；(5) 默认零钱
+        return methodHint ?: false
+    }
+
+    private enum class Marker { LQT, BALANCE, BOTH, NONE }
+
+    /** 单段文字归类：「零钱通」优先于「零钱」（"零钱"是"零钱通"子串）。 */
+    private fun classifyMarker(text: String?): Marker {
+        val t = text.orEmpty().replace("\\s+".toRegex(), "")
+        if (t.isEmpty()) return Marker.NONE
+        val lqt = t.contains("零钱通") || t.contains("理财通") || t.contains("账户余额")
+        val bal = t.replace("零钱通", "").replace("理财通", "").contains("零钱") ||
+            t.contains("钱包余额")
+        return when {
+            lqt && bal -> Marker.BOTH
+            lqt -> Marker.LQT
+            bal -> Marker.BALANCE
+            else -> Marker.NONE
+        }
+    }
+
+    /**
+     * 从控件向上逐层扫所在子树的文字（最近一层命中即止）。
+     * 同一层同时出现两类标签（扫到了整段/整页）视为不可判，继续向上只会更不可判，
+     * 直接交由 [nearestLabelTarget] 按距离裁定。
+     */
+    private fun viewTreeTarget(view: View): Boolean? {
+        var v: View? = view
+        var depth = 0
+        while (v != null && depth < 6) {
+            when (subtreeMarker(v, 4)) {
+                Marker.LQT -> return true
+                Marker.BALANCE -> return false
+                else -> {}
+            }
+            v = v.parent as? View
+            depth++
+        }
+        return null
+    }
+
+    private fun subtreeMarker(view: View, maxDepth: Int): Marker {
+        var lqt = false
+        var bal = false
+        fun visit(v: View, depth: Int) {
+            val m = classifyMarker(v.contentDescription?.toString())
+            if (m == Marker.LQT) lqt = true
+            if (m == Marker.BALANCE) bal = true
+            if (v is TextView) {
+                val mt = classifyMarker(v.text?.toString())
+                if (mt == Marker.LQT) lqt = true
+                if (mt == Marker.BALANCE) bal = true
+            }
+            if (v is ViewGroup && depth > 0) {
+                for (i in 0 until v.childCount) {
+                    visit(v.getChildAt(i), depth - 1)
+                }
+            }
+        }
+        visit(view, maxDepth)
+        return when {
+            lqt && bal -> Marker.BOTH
+            lqt -> Marker.LQT
+            bal -> Marker.BALANCE
+            else -> Marker.NONE
+        }
+    }
+
+    /** 全窗口按纵向距离找与金额控件同排的最近行标签（钱包页列表兜底）。 */
+    private fun nearestLabelTarget(view: View): Boolean? {
+        val root = view.rootView as? ViewGroup ?: return null
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val cx = loc[0] + view.width / 2f
+        val cy = loc[1] + view.height / 2f
+        var best: Boolean? = null
+        var bestDist = Float.MAX_VALUE
+        val queue = ArrayDeque<View>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 4000) {
+            val v = queue.removeFirst()
+            visited++
+            if (v !== view && v is TextView) {
+                val m = classifyMarker(v.text?.toString())
+                if (m == Marker.LQT || m == Marker.BALANCE) {
+                    v.getLocationOnScreen(loc)
+                    val dist = Math.abs(loc[1] + v.height / 2f - cy) * 4f +
+                        Math.abs(loc[0] + v.width / 2f - cx)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        best = m == Marker.LQT
+                    }
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    queue.add(v.getChildAt(i))
+                }
+            }
+        }
+        return best
+    }
+
+    /** 从 thisObj 解析真实 Android View（处理 Kinda 框架包装类，参考 WalletBalanceHook.kt）。 */
+    private fun resolveView(thisObj: Any?): View? {
+        return when (thisObj) {
+            null -> null
+            is View -> thisObj
+            else -> {
+                runCatching {
+                    val m = thisObj.javaClass.getMethod("getView")
+                    m.isAccessible = true
+                    m.invoke(thisObj) as? View
+                }.getOrNull() ?: runCatching {
+                    val f = thisObj.javaClass.getDeclaredField("loadingView")
+                    f.isAccessible = true
+                    f.get(thisObj) as? View
+                }.getOrNull()
+            }
+        }
+    }
+
+    private fun activityOf(view: View): Activity? {
+        var current: Context? = view.context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return current as? Activity
+    }
+
+    /** Fragment reportUrl（详情页判据，参考 WalletBalanceHook.kt；反射失败静默跳过）。 */
+    private fun fragmentReportUrl(act: Activity): String? {
+        val fragment = runCatching {
+            val m = act.javaClass.getMethod("topShowFragment")
+            m.isAccessible = true
+            m.invoke(act)
+        }.getOrNull() ?: runCatching {
+            val m = act.javaClass.getMethod("getFragmentList")
+            m.isAccessible = true
+            (m.invoke(act) as? List<*>)?.lastOrNull()
+        }.getOrNull() ?: return null
+        return runCatching {
+            val rm = fragment.javaClass.getMethod("getReportUrl")
+            rm.isAccessible = true
+            rm.invoke(fragment) as? String
+        }.getOrNull()
+    }
+
+    // ------------------------------------------------------------------
+    // 金额改写
+    // ------------------------------------------------------------------
+
+    /** 按控件归属选配置后改写字符串金额（methodHint 仅在视图判据全部失效时生效）。 */
+    private fun rewriteString(thisObj: Any?, methodHint: Boolean?, raw: String): String {
+        val lqt = isLqtTarget(thisObj, methodHint)
+        return if (lqt) {
+            applyConfig(raw, lqtBalance, lqtRealtimeEnabled, lqtRealtimeOffsetYuan)
+        } else {
+            applyConfig(raw, balance, realtimeEnabled, realtimeOffsetYuan)
         }
     }
 
@@ -175,6 +434,29 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
             return out
         }
         return fixed ?: raw
+    }
+
+    /** Kinda 入口：金额单位「分」。实时 = 真实 ± 增减（负数钳 0）；否则固定金额。 */
+    private fun applyConfigCents(rawCents: Long, fixed: String?, realtime: Boolean, offsetText: String): Long {
+        if (realtime) {
+            val offsetCents = parseToCents(offsetText) ?: return rawCents
+            return (rawCents + offsetCents).coerceAtLeast(0L)
+        }
+        val fixedCents = parseToCents(fixed ?: return rawCents) ?: return rawCents
+        return fixedCents
+    }
+
+    /** 配置值 → 分（微信金额底层单位）。支持 "123.45" / "¥123.45" / "1,234.56"。 */
+    private fun parseToCents(text: String): Long? {
+        val cleaned = text.replace("¥", "").replace("￥", "")
+            .replace(",", "").replace("元", "").trim()
+        if (cleaned.isEmpty()) return null
+        return runCatching {
+            BigDecimal(cleaned)
+                .multiply(BigDecimal("100"))
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValueExact()
+        }.getOrNull()
     }
 
     /** raw→输出 LRU（access-order，64 条上限），见 [applyConfig]。 */
