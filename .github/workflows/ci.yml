@@ -90,7 +90,9 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo dpkg --add-architecture i386
-          sudo apt update -qq
+          # runner 镜像偶发带坏的第三方源（如 packages.microsoft.com 403/未签名），
+          # apt update 失败会带走整个 step；本步骤本就是 best-effort，全部容错。
+          sudo apt update -qq || true
           sudo apt install -y gcc-multilib || true
 
       - name: Build native library
