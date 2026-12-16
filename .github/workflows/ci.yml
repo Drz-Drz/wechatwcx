@@ -28,6 +28,11 @@ on:
       - '**/*.js'
       - 'docs/**'
   workflow_dispatch:
+    inputs:
+      apk_url:
+        description: '微信 APK 直链（仅跑锚点自检时填写；留空 = 正常编译出包）'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -39,7 +44,7 @@ jobs:
     timeout-minutes: 150
     runs-on: ubuntu-latest
     if: |
-      github.event_name == 'workflow_dispatch' || 
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.apk_url == '') || 
       startsWith(github.ref, 'refs/tags/') ||
       (
         !startsWith(github.event.head_commit.message, '[skip ci]') && 
@@ -90,7 +95,9 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo dpkg --add-architecture i386
-          sudo apt update -qq
+          # runner 镜像偶发带坏的第三方源（如 packages.microsoft.com 403/未签名），
+          # apt update 失败会带走整个 step；本步骤本就是 best-effort，全部容错。
+          sudo apt update -qq || true
           sudo apt install -y gcc-multilib || true
 
       - name: Build native library
@@ -414,3 +421,30 @@ jobs:
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── 微信锚点自检（离线，不编译、不需要真机）──────────────────────────
+  # 用法：Actions → CI → Run workflow → apk_url 填微信 APK 直链
+  # （例如传到本仓库 Release 的资产后取直链）。微信更新后跑一次，
+  # 红 = 有 DexKit 字符串锚点在新版 APK 里消失，对应功能需重新找锚。
+  anchor-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.apk_url != ''
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download WeChat APK
+        run: curl -L --fail --retry 3 -o wechat.apk "${{ github.event.inputs.apk_url }}"
+
+      - name: Check anchors
+        run: python3 scripts/check_anchors.py wechat.apk --json anchor-report.json | tee anchor-report.txt
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anchor-report
+          path: |
+            anchor-report.txt
+            anchor-report.json

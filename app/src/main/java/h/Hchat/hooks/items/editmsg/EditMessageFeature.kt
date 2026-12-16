@@ -591,6 +591,9 @@ private class EditMessageHooker(
 
     private fun addEditMenu(param: XC_MethodHook.MethodHookParam) {
         clearMenuMessageBinding()
+        // 菜单项统一由「修改内容」(ModifyTextMessageDisplay，同一 EditMessageRepository
+        // 落库引擎) 提供，不再注入「修改[H]」，避免长按菜单出现两个重复入口。
+        return
         if (!EditMessageRepository.isEnabled(context.hostContext())) return
         val args = param.args ?: return
         if (args.size < 3) return
